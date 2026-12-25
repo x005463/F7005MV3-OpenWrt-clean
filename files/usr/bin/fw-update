@@ -1,0 +1,78 @@
+#!/bin/sh
+# fw-update —— 在路由器里直接更新固件（默认保留全部配置）
+#   用法:  fw-update          检查并升级到最新 Release
+#          fw-update -c       只检查有没有新版本
+#          fw-update -u URL   直接用指定镜像升级
+# 配置:  /etc/config/fwupdate
+#          option repo  'x005463/F7005MV3-OpenWrt-build'
+#          option token 'ghp_xxx'    # 仓库是私有时必填
+set -e
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+REPO=$(uci -q get fwupdate.main.repo)
+TOKEN=$(uci -q get fwupdate.main.token)
+CHECK=0
+DIRECT=""
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-c) CHECK=1 ;;
+		-u) shift; DIRECT="$1" ;;
+		-h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+	esac
+	shift
+done
+
+api() {
+	if [ -n "$TOKEN" ]; then
+		curl -fsSL --connect-timeout 10 --max-time 30 \
+			-H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" "$1"
+	else
+		curl -fsSL --connect-timeout 10 --max-time 30 \
+			-H "Accept: application/vnd.github+json" "$1"
+	fi
+}
+
+dl() {
+	if [ -n "$TOKEN" ]; then
+		curl -fL --retry 3 --connect-timeout 15 -o "$2" \
+			-H "Authorization: Bearer $TOKEN" -H "Accept: application/octet-stream" "$1"
+	else
+		curl -fL --retry 3 --connect-timeout 15 -o "$2" "$1"
+	fi
+}
+
+if [ -n "$DIRECT" ]; then
+	URL="$DIRECT"
+	SUMS=""
+else
+	[ -n "$REPO" ] || { echo "未配置仓库: uci set fwupdate.main.repo='用户/仓库' && uci commit fwupdate"; exit 1; }
+	echo ">> 查询 $REPO 最新 Release ..."
+	JSON=$(api "https://api.github.com/repos/$REPO/releases/latest") || { echo "查询失败（私有仓库请先填 token）"; exit 1; }
+	TAG=$(echo "$JSON" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
+	URL=$(echo "$JSON" | grep -o '"browser_download_url": *"[^"]*sysupgrade\.bin"' | head -1 | sed 's/.*"\(http[^"]*\)"/\1/')
+	SUMS=$(echo "$JSON" | grep -o '"browser_download_url": *"[^"]*sha256sums"' | head -1 | sed 's/.*"\(http[^"]*\)"/\1/')
+	echo ">> 最新版本: ${TAG:-未知}"
+	[ -n "$URL" ] || { echo "Release 里没有 sysupgrade 镜像"; exit 1; }
+fi
+
+[ "$CHECK" = "1" ] && { echo ">> 最新镜像: $URL"; exit 0; }
+
+echo ">> 下载 $URL"
+dl "$URL" /tmp/fw.bin || { echo "下载失败"; exit 1; }
+NAME=$(basename "$URL")
+
+if [ -n "$SUMS" ]; then
+	echo ">> 下载校验文件"
+	if dl "$SUMS" /tmp/sha256sums; then
+		WANT=$(grep " $NAME\$" /tmp/sha256sums | awk '{print $1}' | head -1)
+		HAVE=$(sha256sum /tmp/fw.bin | awk '{print $1}')
+		if [ -n "$WANT" ]; then
+			[ "$WANT" = "$HAVE" ] || { echo "!! 校验失败 want=$WANT have=$HAVE"; rm -f /tmp/fw.bin; exit 1; }
+			echo ">> sha256 校验通过"
+		fi
+	fi
+fi
+
+echo ">> 开始刷写（保留 /etc/config 全部配置），约 2 分钟后自动重启"
+sysupgrade /tmp/fw.bin

@@ -1,0 +1,24 @@
+#!/bin/sh
+# 把 WAN(lan4) 退回 DHCP 自动获取（拨号失败时用）
+set -e
+
+uci -q set network.wan.device='lan4'
+uci -q set network.wan.proto='dhcp'
+uci -q set network.wan.auto='1'
+uci -q delete network.wan.username
+uci -q delete network.wan.password
+uci -q delete network.wan.service
+uci -q delete network.wan.mtu
+uci -q delete network.wan.keepalive
+uci -q delete network.wan.demand
+uci -q set network.wan.peerdns='1'
+
+uci -q set network.wan6.device='lan4'
+uci -q set network.wan6.proto='dhcpv6'
+uci -q set network.wan6.reqaddress='try'
+uci -q set network.wan6.reqprefix='auto'
+
+uci -q commit network
+/etc/init.d/network reload >/dev/null 2>&1 || true
+
+echo "已退回 DHCP 自动获取（WAN = lan4）"

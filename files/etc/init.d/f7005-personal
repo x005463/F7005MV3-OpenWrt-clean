@@ -1,0 +1,57 @@
+#!/bin/sh /etc/rc.common
+# F7005MV3 个人化基线（每次开机幂等校正，防止升级/重置后配置丢失）
+START=99
+STOP=10
+
+start() {
+	# 1. PON 相关守护一律关停，不用光猫功能
+	for s in zte-pon-mac zte-pond; do
+		if [ -x /etc/init.d/$s ]; then
+			/etc/init.d/$s stop >/dev/null 2>&1
+			/etc/init.d/$s disable >/dev/null 2>&1
+		fi
+	done
+
+	# 2. 隐藏 LuCI 里的 PON / IPTV 菜单项
+	echo '{}' > /usr/share/luci/menu.d/luci-app-zte-pon.json 2>/dev/null
+	echo '{}' > /usr/share/luci/menu.d/luci-app-zte-iptv.json 2>/dev/null
+
+	# 3. 端口布局固定：lan1-3 = LAN，lan4(千兆) = WAN
+	#    只固定「哪个口当 WAN」，不动拨号方式（dhcp / pppoe / 静态由你自己设，脚本不覆盖）
+	if [ "$(uci -q get network.@device[0].ports)" != "lan1 lan2 lan3" ]; then
+		uci -q set network.@device[0].ports='lan1 lan2 lan3'
+		uci -q commit network
+		/etc/init.d/network reload >/dev/null 2>&1
+	fi
+	if [ "$(uci -q get network.wan.device)" != "lan4" ]; then
+		uci -q set network.wan.device='lan4'
+		uci -q set network.wan.auto='1'
+		uci -q commit network
+		/etc/init.d/network reload >/dev/null 2>&1
+	fi
+
+	# 4. wan6 必须绑 @wan（跟随 DHCP/PPPoE/静态切换），写死设备名会在换协议后丢 v6
+	if [ "$(uci -q get network.wan6.device)" != "@wan" ]; then
+		uci -q set network.wan6='interface'
+		uci -q set network.wan6.device='@wan'
+		uci -q set network.wan6.proto='dhcpv6'
+		uci -q set network.wan6.reqaddress='try'
+		uci -q set network.wan6.reqprefix='auto'
+		uci -q set network.wan6.auto='1'
+		uci -q commit network
+		/etc/init.d/network reload >/dev/null 2>&1
+	fi
+
+	# 5. root 密码由 /etc/uci-defaults/99-root-password 统一处理，这里不再动
+
+	# 6. 自启基线：lucky / vlmcsd 常开
+	for s in lucky vlmcsd; do
+		[ -x /etc/init.d/$s ] && /etc/init.d/$s enable >/dev/null 2>&1
+	done
+
+	# 7. 硬件加速按上游要求：flow offload 开、hw offload 关、fullcone 关
+	uci -q set firewall.@defaults[0].flow_offloading='1'
+	uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+	uci -q set firewall.@defaults[0].fullcone='0'
+	uci -q commit firewall
+}

@@ -1,0 +1,14 @@
+# 私有覆盖层：真实账号/密码/订阅/证书都放这里，禁止入库
+backup-overlay/
+docs/private/
+
+# 构建产物与临时文件
+openwrt/
+.ccache/
+release.txt
+*.tgz
+*.tar
+*.bin
+*.img
+*.iso
+*.docx

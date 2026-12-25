@@ -1,0 +1,26 @@
+#!/bin/sh
+# 看门狗（每 1 分钟）：WAN 有地址 + ADG 有响应 + DNS 可用；不合格后 3 秒复核，仍不合格立即自愈
+# 兼容 DHCP / PPPoE：地址可能在 lan4 或 pppoe-wan 上
+LOCK=/tmp/net-doctor.lock
+[ -f $LOCK ] && exit 0
+BAD=""
+wanip=$(ip -4 addr show pppoe-wan 2>/dev/null | awk '/inet /{print $2; exit}')
+[ -n "$wanip" ] || wanip=$(ip -4 addr show lan4 2>/dev/null | awk '/inet /{print $2; exit}')
+[ -n "$wanip" ] || BAD="$BAD wan-noip"
+CODE=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -u admin:admin http://127.0.0.1:3000/control/status)
+[ "$CODE" = "200" ] || BAD="$BAD adg-$CODE"
+nslookup www.baidu.com 127.0.0.1 >/dev/null 2>&1 || BAD="$BAD dns-fail"
+[ -z "$BAD" ] && exit 0
+sleep 3
+BAD2=""
+wanip=$(ip -4 addr show pppoe-wan 2>/dev/null | awk '/inet /{print $2; exit}')
+[ -n "$wanip" ] || wanip=$(ip -4 addr show lan4 2>/dev/null | awk '/inet /{print $2; exit}')
+[ -n "$wanip" ] || BAD2="$BAD2 wan-noip"
+CODE=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -u admin:admin http://127.0.0.1:3000/control/status)
+[ "$CODE" = "200" ] || BAD2="$BAD2 adg-$CODE"
+nslookup www.baidu.com 127.0.0.1 >/dev/null 2>&1 || BAD2="$BAD2 dns-fail"
+[ -z "$BAD2" ] && exit 0
+logger -t net-watchdog "复核仍不合格($BAD2) -> 启动自愈"
+touch $LOCK
+/usr/bin/net-doctor
+rm -f $LOCK

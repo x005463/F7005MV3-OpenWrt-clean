@@ -1,0 +1,19 @@
+#!/bin/sh
+# cfg-import —— 还原 cfg-export 导出的配置包
+# 用法: cfg-import <备份文件.tar.gz>
+
+F="$1"
+[ -n "$F" ] || { echo "用法: cfg-import <备份文件.tar.gz>"; exit 1; }
+[ -f "$F" ] || { echo "FAIL: 文件不存在 $F"; exit 1; }
+
+echo "正在还原到 / ..."
+tar -xzf "$F" -C / || { echo "FAIL: 解包失败"; exit 1; }
+
+echo "重启相关服务 ..."
+for s in lucky vlmcsd openclash; do
+	[ -x "/etc/init.d/$s" ] && /etc/init.d/$s restart >/dev/null 2>&1
+done
+/etc/init.d/network reload >/dev/null 2>&1
+/etc/init.d/dnsmasq restart >/dev/null 2>&1
+/etc/init.d/firewall reload >/dev/null 2>&1
+echo "OK: 配置已还原并重启服务（网络参数如需生效请执行 reboot）"

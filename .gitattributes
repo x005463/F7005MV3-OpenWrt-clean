@@ -1,0 +1,5 @@
+# 保持 shell / workflow / 预置配置为 LF，避免 Windows 提交后脚本在 Linux runner 上失效
+*.sh   text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+files/** text eol=lf

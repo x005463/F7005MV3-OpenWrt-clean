@@ -1,0 +1,20 @@
+#!/bin/sh
+# put your custom commands here that should be executed once
+# the system init finished. By default this file does nothing.
+
+# 【X/推特 图片与视频加载不出来 修复】
+# 1) prerouting 最前面拒掉 LAN 侧 QUIC(UDP 443)：tproxy 会先接管 UDP 443，
+#    而 UDP over Trojan 不中继，X 的图片/媒体走 QUIC 会静默卡死；拒掉后客户端立刻回落 TCP/HTTP2。
+# 2) IPv4 与 IPv6 都要拒（本机有 IPv6 时 X 会优先用 IPv6 上的 QUIC，只封 v4 等于没封）。
+# 3) 同层做 MSS 钳制 1360（仅对外网，内网不限）：tproxy 出口不是 pppoe-wan，
+#    fw4 的 mtu_fix 抓不到，大包会被丢。
+nft delete table inet quicblock2 2>/dev/null
+nft add table inet quicblock2
+nft add chain inet quicblock2 pre "{ type filter hook prerouting priority -160; policy accept; }"
+nft add rule inet quicblock2 pre meta nfproto ipv4 iifname "br-lan" udp dport 443 counter reject with icmp type port-unreachable
+nft add rule inet quicblock2 pre meta nfproto ipv6 iifname "br-lan" udp dport 443 counter reject with icmpv6 type port-unreachable
+nft add rule inet quicblock2 pre meta nfproto ipv4 iifname "br-lan" ip daddr != 192.168.101.0/24 tcp flags "& (fin|syn|rst) == syn" tcp option maxseg size set 1360
+nft add rule inet quicblock2 pre meta nfproto ipv6 iifname "br-lan" tcp flags "& (fin|syn|rst) == syn" tcp option maxseg size set 1360
+
+echo "$(date "+%m-%d %H:%M") BOOT-MARK 开机" >> /root/health.log
+exit 0

@@ -1,0 +1,5 @@
+#!/bin/sh
+# 首次启动（刷机后）自动启用并执行一次个人化基线
+[ -x /etc/init.d/f7005-personal ] && /etc/init.d/f7005-personal enable >/dev/null 2>&1
+[ -x /etc/init.d/f7005-personal ] && /etc/init.d/f7005-personal start >/dev/null 2>&1
+exit 0

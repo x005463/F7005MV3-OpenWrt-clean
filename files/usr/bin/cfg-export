@@ -1,0 +1,22 @@
+#!/bin/sh
+# cfg-export —— 一键导出本机个性化配置（刷机后可用 cfg-import 还原）
+# 默认输出 /tmp/f7005-config-<时间>.tar.gz，只导出配置，不含统计数据库
+# 用法: cfg-export [输出目录]
+
+OUT="${1:-/tmp}"
+TS=$(date +%Y%m%d-%H%M)
+F="$OUT/f7005-config-$TS.tar.gz"
+
+PATHS=""
+for p in /etc/config /etc/openclash /etc/lucky /etc/vlmcsd /etc/dropbear /root/.ssh; do
+	[ -e "$p" ] && PATHS="$PATHS ${p#/}"
+done
+
+[ -n "$PATHS" ] || { echo "FAIL: 没有找到可导出的配置"; exit 1; }
+
+# shellcheck disable=SC2086
+tar -czf "$F" -C / $PATHS || { echo "FAIL: 打包失败"; exit 1; }
+
+SIZE=$(wc -c < "$F")
+echo "OK: 已导出 $F ($SIZE 字节)"
+echo "$F"

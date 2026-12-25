@@ -1,0 +1,12 @@
+#!/bin/sh
+# 体检采样：每 2 分钟记一行，留最近 400 行，供卡死/断网后追查
+H=/root/health.log
+LOAD=$(cut -d' ' -f1-3 /proc/loadavg)
+MEM=$(free -m | awk '/Mem:/{printf "%.0f/%.0f", $4/1024, $7/1024}')
+WANIP=$(ip -4 addr show lan4 2>/dev/null | awk '/inet /{print $2; exit}')
+[ -n "$WANIP" ] || WANIP=$(ip -4 addr show pppoe-wan 2>/dev/null | awk '/inet /{print $2; exit}')
+OC=$(uci -q get openclash.config.enable)
+if [ "$OC" = "1" ] && pidof clash >/dev/null 2>&1; then OCRUN=on; else OCRUN=off; fi
+if nslookup www.baidu.com 127.0.0.1 >/dev/null 2>&1; then D=ok; else D=FAIL; fi
+echo "$(date '+%m-%d %H:%M') load=$LOAD mem=${MEM}MB wan=${WANIP:-none} dns=$D clash=$OCRUN" >> $H
+tail -n 400 $H > $H.tmp && mv $H.tmp $H

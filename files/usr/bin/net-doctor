@@ -1,0 +1,44 @@
+#!/bin/sh
+# 网络自愈：WAN -> 外网 -> OpenClash -> dnsmasq 逐层检查，哪层坏修哪层
+# 兼容 DHCP / PPPoE / 静态：地址可能落在 lan4 或 pppoe-wan 上
+LOG=/tmp/net-doctor.log
+say(){ echo "$(date '+%m-%d %H:%M:%S') $*" >> $LOG; logger -t net-doctor "$*"; }
+DNS_TEST(){ nslookup www.baidu.com 127.0.0.1 >/dev/null 2>&1; }
+WANIP(){
+	for d in pppoe-wan lan4; do
+		a=$(ip -4 addr show $d 2>/dev/null | awk '/inet /{print $2; exit}')
+		[ -n "$a" ] && { echo "$a"; return; }
+	done
+}
+WAN_UP(){ ifstatus wan 2>/dev/null | grep -q '"up": true'; }
+OC_ON(){ [ "$(uci -q get openclash.config.enable)" = "1" ]; }
+
+say "检查开始"
+if [ -z "$(WANIP)" ]; then
+	say "WAN 无地址 -> ifup wan"
+	ifup wan >/dev/null 2>&1; sleep 10
+	[ -n "$(WANIP)" ] && say "WAN 恢复 $(WANIP)" || say "WAN 仍无地址"
+fi
+
+if ! ping -c 2 -W 2 223.5.5.5 >/dev/null 2>&1; then
+	if WAN_UP; then
+		say "外网不通但 WAN 状态 up（疑似上游断网），不重拨"
+	else
+		say "WAN down 且外网不通 -> 重拨"
+		ifdown wan >/dev/null 2>&1; sleep 2; ifup wan >/dev/null 2>&1; sleep 12
+		ping -c 2 -W 2 223.5.5.5 >/dev/null 2>&1 && say "外网恢复" || say "外网仍不通（可能上游断网）"
+	fi
+fi
+
+if OC_ON && ! pidof clash >/dev/null 2>&1; then
+	say "OpenClash 已启用但核心没跑 -> 重启"
+	/etc/init.d/openclash restart >/dev/null 2>&1; sleep 10
+	pidof clash >/dev/null 2>&1 && say "OpenClash 恢复" || say "OpenClash 仍没起来（检查订阅/核心）"
+fi
+
+if ! DNS_TEST; then
+	say "本机 DNS 失败 -> 重启 dnsmasq"
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1; sleep 5
+	DNS_TEST && say "DNS 恢复" || say "DNS 仍失败"
+fi
+say "检查结束"
