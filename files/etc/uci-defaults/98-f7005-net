@@ -1,0 +1,52 @@
+#!/bin/sh
+# F7005MV3 首次启动基线：LAN 地址、OpenClash 与 Tailscale 共存、fake-ip 过滤名单
+# 幂等，可重复执行；uci-defaults 机制在首次启动后自动删除本脚本
+# 如需改网段，只改下面 LAN_IP 一处
+
+LAN_IP='192.168.101.253'
+
+# 1) 局域网地址
+if [ "$(uci -q get network.lan.ipaddr)" != "$LAN_IP" ]; then
+	uci set network.lan.ipaddr="$LAN_IP"
+	uci set network.lan.netmask='255.255.255.0'
+	uci commit network
+fi
+
+# 2) OpenClash：不代理路由器自身流量，开启自定义 fake-ip 过滤
+if [ -f /etc/config/openclash ]; then
+	uci set openclash.config.router_self_proxy='0'
+	uci set openclash.config.custom_fakeip_filter='1'
+	uci set openclash.config.en_mode='fake-ip-mix'
+	uci set openclash.config.operation_mode='fake-ip'
+	uci set openclash.config.enable_respect_rules='1'
+	uci commit openclash
+fi
+
+# 3) 过滤名单补 Tailscale 域名
+# 注意：通配符必须独占整个标签，写成 derp*.tailscale.com 会导致内核配置解析失败
+F='/etc/openclash/custom/openclash_custom_fake_filter.list'
+if [ -f "$F" ] && ! grep -q '^\*\.tailscale\.com$' "$F" 2>/dev/null; then
+	printf '\n*.tailscale.com\n*.tailscale.io\n*.tailscale.net\n' >> "$F"
+fi
+
+# 4) tailscale 防火墙区域兜底（正常情况下已写在 /etc/config/firewall 内）
+if ! uci -q get firewall.tailscale >/dev/null 2>&1; then
+	uci set firewall.tailscale=zone
+	uci set firewall.tailscale.name='tailscale'
+	uci set firewall.tailscale.input='ACCEPT'
+	uci set firewall.tailscale.output='ACCEPT'
+	uci set firewall.tailscale.forward='ACCEPT'
+	uci set firewall.tailscale.masq='1'
+	uci set firewall.tailscale.mtu_fix='1'
+	uci add_list firewall.tailscale.device='tailscale0'
+	uci set firewall.ts_fwd_lan=forwarding
+	uci set firewall.ts_fwd_lan.src='tailscale'
+	uci set firewall.ts_fwd_lan.dest='lan'
+	uci set firewall.ts_fwd_lan_lan=forwarding
+	uci set firewall.ts_fwd_lan_lan.src='lan'
+	uci set firewall.ts_fwd_lan_lan.dest='tailscale'
+	uci commit firewall
+	/etc/init.d/firewall reload >/dev/null 2>&1
+fi
+
+exit 0

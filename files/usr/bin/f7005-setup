@@ -1,0 +1,52 @@
+#!/bin/sh
+# F7005MV3 刷机后辅助脚本
+# 内核与登录态不进固件，这里用一条命令补齐
+
+usage() {
+	cat <<'EOF'
+用法：
+  f7005-setup core <mihomo 内核文件>        安装内核到 /etc/openclash/core/clash_meta（.gz 自动解压）
+  f7005-setup ts <authkey> [子网路由]        登录 Tailscale 并宣告网段，默认 192.168.101.0/24
+  f7005-setup status                        检查内核、OpenClash、Tailscale、Lucky
+EOF
+}
+
+case "$1" in
+core)
+	[ -n "$2" ] || { usage; exit 1; }
+	[ -f "$2" ] || { echo "文件不存在：$2"; exit 1; }
+	mkdir -p /etc/openclash/core
+	case "$2" in
+		*.gz) gunzip -c "$2" > /etc/openclash/core/clash_meta ;;
+		*) cp "$2" /etc/openclash/core/clash_meta ;;
+	esac
+	chmod 755 /etc/openclash/core/clash_meta
+	/etc/openclash/core/clash_meta -v 2>&1 | head -2
+	echo "内核就位，可在 LuCI 服务 → OpenClash 中导入订阅并启动"
+	;;
+ts)
+	[ -n "$2" ] || { usage; exit 1; }
+	routes="${3:-192.168.101.0/24}"
+	tailscale up --authkey "$2" --advertise-routes="$routes" --accept-dns=false --reset
+	tailscale status 2>&1 | head -5
+	echo "记得到控制台批准 $routes，并关闭该节点的 key expiry"
+	;;
+status)
+	echo "== 内核 =="
+	if [ -x /etc/openclash/core/clash_meta ]; then
+		/etc/openclash/core/clash_meta -v 2>&1 | head -1
+		ls -l /etc/openclash/core/clash_meta
+	else
+		echo "未安装"
+	fi
+	echo "== OpenClash =="
+	/etc/init.d/openclash status 2>&1 | head -2
+	echo "== Tailscale =="
+	tailscale status 2>&1 | head -4
+	echo "== Lucky =="
+	/etc/init.d/lucky status 2>&1 | head -2
+	echo "== LAN =="
+	uci -q get network.lan.ipaddr
+	;;
+*) usage ;;
+esac

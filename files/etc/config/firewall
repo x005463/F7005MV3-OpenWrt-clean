@@ -150,3 +150,20 @@ config rule 'fastnet'
 	option dest_port '3200'
 
 
+
+config zone
+	option name 'tailscale'
+	list device 'tailscale0'
+	option input 'ACCEPT'
+	option output 'ACCEPT'
+	option forward 'ACCEPT'
+	option masq '1'
+	option mtu_fix '1'
+
+config forwarding
+	option src 'tailscale'
+	option dest 'lan'
+
+config forwarding
+	option src 'lan'
+	option dest 'tailscale'
