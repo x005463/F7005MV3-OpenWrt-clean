@@ -43,6 +43,9 @@ env:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    # 发 Release 需要写权限：公开仓默认 token 是只读，缺这段会在“发布固件至Release”失败
+    permissions:
+      contents: write
 
     steps:
     - name: Checkout
