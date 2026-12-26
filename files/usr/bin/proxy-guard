@@ -1,0 +1,116 @@
+#!/bin/sh
+# proxy-guard —— 代理内核挂了不许把全屋网络一起拖死
+#
+# 背景（实测踩过的坑）：
+#   1) OpenClash 接管 DNS 后，dnsmasq 变成 noresolv=1 + 唯一上游 127.0.0.1#7874，
+#      一旦 clash 内核没起来/订阅没加载，整个 LAN 就没有 DNS，表现为「WAN 拨上了、
+#      路由器自己能上网、下面全上不去」。
+#   2) fake-ip 模式下客户端拿到 198.18.x.x，clash 不在就没人接管这些地址，同样是全断。
+#   3) PassWall 用 nftables 透明代理，核心（xray/sing-box）挂了但重定向规则还在，
+#      流量被送进死端口，同样全断。
+#
+# 本脚本由 net-watchdog 每分钟调用一次，逻辑保守、幂等：
+#   第一轮发现内核没跑      -> 重启对应服务（给它一次机会）
+#   第二轮仍然没跑          -> 关闭该代理的透明代理（恢复直连），DNS 上游同步切回 WAN DNS
+#   内核恢复                -> DNS 上游自动切回被代理接管的配置
+#
+# 只做「保底上网」，不改用户任何代理策略。
+
+LOG=/tmp/proxy-guard.log
+OC_CFG=/etc/config/openclash
+PW_CFG=/etc/config/passwall
+DNSBAK=/tmp/proxy-guard.dnsbak
+
+log() { logger -t proxy-guard "$*"; echo "$(date '+%F %T') $*" >>"$LOG"; }
+
+oc_on() { [ -f "$OC_CFG" ] && [ "$(uci -q get openclash.config.enable)" = "1" ]; }
+pw_on() { [ -f "$PW_CFG" ] && [ "$(uci -q get passwall.@global[0].enabled)" = "1" ]; }
+oc_alive() { pidof clash >/dev/null 2>&1; }
+pw_alive() { pidof xray >/dev/null 2>&1 || pidof sing-box >/dev/null 2>&1 || pidof v2ray >/dev/null 2>&1; }
+
+# dnsmasq 是否被代理接管（noresolv=1 且上游指向本地代理 DNS）
+dns_taken() {
+	[ "$(uci -q get dhcp.@dnsmasq[0].noresolv)" = "1" ] || return 1
+	uci -q get dhcp.@dnsmasq[0].server | grep -qE '127\.0\.0\.1#(7874|7913|53)' || return 1
+	return 0
+}
+
+# 把 dnsmasq 上游退回 WAN 自带 DNS（保留原配置以便恢复）
+dns_to_direct() {
+	[ -f "$DNSBAK" ] || {
+		uci -q get dhcp.@dnsmasq[0].noresolv >"$DNSBAK"
+		uci -q get dhcp.@dnsmasq[0].server >>"$DNSBAK"
+	}
+	uci set dhcp.@dnsmasq[0].noresolv='0'
+	uci -q delete dhcp.@dnsmasq[0].server
+	uci commit dhcp
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	log "clash/passwall 未就绪 -> dnsmasq 上游退回 WAN DNS（避免全屋无 DNS）"
+}
+
+# 内核回来以后把被接管的 DNS 配置还原
+dns_to_proxy() {
+	[ -f "$DNSBAK" ] || return 0
+	_nr=$(sed -n 1p "$DNSBAK")
+	_sv=$(sed -n 2p "$DNSBAK")
+	[ -n "$_nr" ] && uci set dhcp.@dnsmasq[0].noresolv="$_nr"
+	[ -n "$_sv" ] && uci add_list dhcp.@dnsmasq[0].server="$_sv"
+	uci commit dhcp
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	rm -f "$DNSBAK"
+	log "代理内核已就绪 -> dnsmasq 上游恢复为代理接管"
+}
+
+# ---------------- OpenClash ----------------
+if [ -f "$OC_CFG" ]; then
+	if oc_alive; then
+		rm -f /tmp/proxy-guard.oc1
+		[ -f "$DNSBAK" ] && [ "$(uci -q get openclash.config.enable)" = "1" ] && dns_to_proxy
+	elif oc_on; then
+		if [ -f /tmp/proxy-guard.oc1 ]; then
+			uci set openclash.config.enable='0'
+			uci commit openclash
+			/etc/init.d/openclash stop >/dev/null 2>&1
+			log "clash 连续两轮未起来 -> 已关闭 OpenClash，流量改直连"
+		else
+			touch /tmp/proxy-guard.oc1
+			/etc/init.d/openclash restart >/dev/null 2>&1
+			log "clash 未运行 -> 重启一次 OpenClash"
+		fi
+	fi
+fi
+
+# ---------------- PassWall ----------------
+if [ -f "$PW_CFG" ] && pw_on; then
+	if pw_alive; then
+		rm -f /tmp/proxy-guard.pw1
+	elif [ -f /tmp/proxy-guard.pw1 ]; then
+		uci set passwall.@global[0].enabled='0'
+		uci commit passwall
+		/etc/init.d/passwall stop >/dev/null 2>&1
+		log "xray/sing-box 连续两轮未起来 -> 已关闭 PassWall 透明代理，流量改直连"
+	else
+		touch /tmp/proxy-guard.pw1
+		/etc/init.d/passwall restart >/dev/null 2>&1
+		log "PassWall 内核未运行 -> 重启一次"
+	fi
+fi
+
+# ---------------- DNS 兜底 ----------------
+# 没有任何代理内核在跑，但 dnsmasq 仍指向代理 DNS -> 立刻退回直连
+if dns_taken; then
+	if [ -f "$OC_CFG" ] && oc_alive; then
+		:
+	elif [ -f "$PW_CFG" ] && pw_alive; then
+		:
+	else
+		dns_to_direct
+	fi
+elif [ -f "$DNSBAK" ]; then
+	# 内核已经回来，而备份还在 -> 说明是上一轮退回直连的，恢复接管
+	if { [ -f "$OC_CFG" ] && oc_alive; } || { [ -f "$PW_CFG" ] && pw_alive; }; then
+		dns_to_proxy
+	fi
+fi
+
+exit 0
