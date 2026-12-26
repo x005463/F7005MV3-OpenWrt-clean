@@ -3,6 +3,8 @@
 # 兼容 DHCP / PPPoE：地址可能在 lan4 或 pppoe-wan 上
 LOCK=/tmp/net-doctor.lock
 [ -f $LOCK ] && exit 0
+# 每轮先做代理内核兜底：clash / xray 挂了或内核未就绪时，避免把全屋 DNS 和流量一起打死
+[ -x /usr/bin/proxy-guard ] && /usr/bin/proxy-guard
 BAD=""
 wanip=$(ip -4 addr show pppoe-wan 2>/dev/null | awk '/inet /{print $2; exit}')
 [ -n "$wanip" ] || wanip=$(ip -4 addr show lan4 2>/dev/null | awk '/inet /{print $2; exit}')

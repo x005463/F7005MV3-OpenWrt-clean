@@ -151,6 +151,8 @@ jobs:
           grep -q "^CONFIG_PACKAGE_${p}=y" .config || { echo "::error::缺少必备包 ${p}"; exit 1; }
         done
         echo "策略校验通过：无 passwall/adg，OpenClash+Lucky+Tailscale 齐全"
+        [ -x files/usr/bin/proxy-guard ] || { echo "::error::缺少可执行的 proxy-guard 兜底脚本"; exit 1; }
+        grep -q 'proxy-guard' files/usr/bin/net-watchdog || { echo "::error::net-watchdog 未接入 proxy-guard"; exit 1; }
 
     - name: Compile the firmware
       id: compile
@@ -208,7 +210,7 @@ jobs:
           echo "2) ${ONECLICK}"
           echo "   用途：同型号（ZXHN F7005MV3）新设备一次性刷成这套配置。"
           echo "   刷法：LuCI 里选这个 bin 并勾上“不保留配置”；或 bootweb（192.168.9.1，电脑设 192.168.9.2/24）上传。"
-          echo "   结果：开箱即用 —— LAN 192.168.31.253 / root 密码 password / WAN=4号口(lan4) DHCP / IPv6 自动 / OpenClash(Redir-Host TUN混合) / Lucky(服务菜单里，与 M2 同款页面) / Tailscale / vlmcsd。"
+          echo "   结果：开箱即用 —— LAN 192.168.101.253 / root 密码 password / WAN=4号口(lan4) DHCP / IPv6 自动 / OpenClash(Redir-Host TUN混合) / Lucky(服务菜单里，与 M2 同款页面) / Tailscale / vlmcsd。"
           echo ""
           echo "3) ${SRC}"
           echo "   原始名产物，脚本/自动化用；用法同 1)。"
@@ -216,18 +218,26 @@ jobs:
           echo "【bootweb 与固件内恢复】"
           echo "  - bootweb：上电按住 Reset 进 192.168.9.1，直接上传本包即可写 kernel+ubi，不动 u-boot/others/parameter tags。"
           echo "  - 固件内恢复：LuCI 系统 → 备份/刷写固件，上传任一本包可原地重刷（勾不保留配置即恢复出厂）。"
-          echo "  - 命令行：ssh root@192.168.31.253 'fw-update -c' 检查新版，'fw-update' 直接升级并保留配置。"
+          echo "  - 命令行：ssh root@192.168.101.253 'fw-update -c' 检查新版，'fw-update' 直接升级并保留配置。"
           echo "  - 回到原厂：用你自己的全片备份按分区回写（mtd 表见 README）。"
           echo ""
           echo "校验：原始产物见 sha256sums；两个复制件与 ${SRC} 完全一致，可用下面这行核对。"
           echo ""
           sha256sum "$SRC" "$KEEP" "$ONECLICK" | sed 's/^/  /'
           echo ""
-          echo "刷完默认地址：http://192.168.31.253  （root / password）"
+          echo "刷完默认地址：http://192.168.101.253  （root / password）"
           echo "OpenClash 未预置订阅：导入订阅 → 一键更新核心 → 启用（模式已预设 Redir-Host TUN 混合）"
           echo ""
           echo "【本包说明】纯净固件：只有系统与插件，不含任何账号、密码、订阅、现网配置。"
-          echo "  LAN 192.168.31.253，WAN=lan4 默认 DHCP，root 默认密码 password（登录后请自行修改）。"
+          echo "  LAN 192.168.101.253，WAN=lan4 默认 DHCP，root 默认密码 password（登录后请自行修改）。"
+          echo ""
+          echo "【已内置的代理兜底（刷完不用手动配）】"
+          echo "  1) proxy-guard 随 net-watchdog 每分钟巡检：clash 内核没跑先自动重启一次；"
+          echo "     连续两轮仍起不来，就自动关掉 OpenClash 并把 dnsmasq 上游退回 WAN DNS，保证代理坏了也能上网。"
+          echo "  2) OpenClash 接管 DNS 后 dnsmasq 只剩 127.0.0.1#7874 一个上游，这是\"WAN 拨上了、路由器自己能上网、"
+          echo "     下面全上不去\"的根因，已由上面这层兜底覆盖；内核恢复后 DNS 会自动切回接管状态。"
+          echo "  3) 订阅若自带 authentication，把路由器地址当 HTTP 代理用必须带账号密码，否则返回 407。"
+          echo "  4) 规则兜底保持 GEOIP,CN,DIRECT 在 MATCH 之前，否则国内流量会被送去代理节点。"
         } > "FLASH-GUIDE.txt"
         ls -l
         echo "status=success" >> $GITHUB_OUTPUT
